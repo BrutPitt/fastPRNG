@@ -46,6 +46,80 @@ inline static uint64_t splitMix64(const uint64_t val) {
 // 32/64 bit rotation func
 template <typename T> inline static T rotl(const T x, const int k) { return (x << k) | (x >> (sizeof(T)*8 - k)); } // sizeof*8 is resolved to compile-time
 
+namespace detail {
+#if defined(__GNUC__) || defined(__clang__)
+#define FPRNG_COLD_NOINLINE __attribute__((noinline, cold))
+#elif defined(_MSC_VER)
+#define FPRNG_COLD_NOINLINE __declspec(noinline)
+#else
+#define FPRNG_COLD_NOINLINE
+#endif
+
+struct State4_32 { uint32_t s0, s1, s2, s3; };
+struct State2_32 { uint32_t s0, s1; };
+struct State4_64 { uint64_t s0, s1, s2, s3; };
+struct State2_64 { uint64_t s0, s1; };
+
+FPRNG_COLD_NOINLINE inline State4_32 initState4_32() noexcept {
+    const uint32_t seed = uint32_t(FPRNG_SEED_INIT32);
+    State4_32 st;
+    st.s0 = splitMix32(seed); st.s1 = splitMix32(st.s0);
+    st.s2 = splitMix32(st.s1); st.s3 = splitMix32(st.s2);
+    return st;
+}
+
+FPRNG_COLD_NOINLINE inline State2_32 initState2_32() noexcept {
+    const uint32_t seed = uint32_t(FPRNG_SEED_INIT32);
+    State2_32 st;
+    st.s0 = splitMix32(seed); st.s1 = splitMix32(st.s0);
+    return st;
+}
+
+FPRNG_COLD_NOINLINE inline State4_64 initState4_64() noexcept {
+    const uint64_t seed = uint64_t(FPRNG_SEED_INIT64);
+    State4_64 st;
+    st.s0 = splitMix64(seed); st.s1 = splitMix64(st.s0);
+    st.s2 = splitMix64(st.s1); st.s3 = splitMix64(st.s2);
+    return st;
+}
+
+FPRNG_COLD_NOINLINE inline State2_64 initState2_64() noexcept {
+    const uint64_t seed = uint64_t(FPRNG_SEED_INIT64);
+    State2_64 st;
+    st.s0 = splitMix64(seed); st.s1 = splitMix64(st.s0);
+    return st;
+}
+
+template <typename T>
+inline T u64ToUnit(const uint64_t u) {
+    return T(u) * UNI_64BIT_INV;
+}
+
+#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && !defined(__AVX512DQ__)
+// On x86 without AVX-512DQ, unsigned uint64_t -> float/double lowers to a
+// branch on bit 63 (50% mispredicted on uniform PRNG outputs). When bit 63
+// is set, folding bit 0 into bit 0 of (u >> 1) preserves every significand,
+// round, and sticky bit for IEEE-754 binary32 (24-bit) and binary64 (53-bit),
+// matching T(u) * 2^-64 bit-for-bit without branching.
+template <>
+inline float u64ToUnit<float>(const uint64_t u) {
+    static constexpr float scale[2] = { float(UNI_64BIT_INV), float(VNI_64BIT_INV) };
+    const uint64_t s = u >> 63;
+    const int64_t v = int64_t((u >> s) | (u & s));
+    return float(v) * scale[s];
+}
+#if !defined(__clang__)
+template <>
+inline double u64ToUnit<double>(const uint64_t u) {
+    static constexpr double scale[2] = { UNI_64BIT_INV, VNI_64BIT_INV };
+    const uint64_t s = u >> 63;
+    const int64_t v = int64_t((u >> s) | (u & s));
+    return double(v) * scale[s];
+}
+#endif
+#endif
+} // namespace detail
+
 /*--------------------------------------------------------------------------
  32bit PRNG Algorithms: xoshiro / xoroshiro
 
@@ -84,13 +158,13 @@ template <typename T> inline static T rotl(const T x, const int k) { return (x <
     return s0;
 
 #define XOSHIRO128_STATIC(FUNC)\
-    static const uint32_t seed = uint32_t(FPRNG_SEED_INIT32);\
-    static uint32_t s0 = splitMix32(seed), s1 = splitMix32(s0), s2 = splitMix32(s1), s3 = splitMix32(s2);\
+    static detail::State4_32 st = detail::initState4_32();\
+    uint32_t &s0 = st.s0, &s1 = st.s1, &s2 = st.s2, &s3 = st.s3;\
     FUNC; XOSHIRO128
 
 #define XOROSHIRO64_STATIC(FUNC)\
-    static const uint32_t seed = uint32_t(FPRNG_SEED_INIT32);\
-    static uint32_t s0 = splitMix32(seed), s1 = splitMix32(s0);\
+    static detail::State2_32 st = detail::initState2_32();\
+    uint32_t &s0 = st.s0, &s1 = st.s1;\
     FUNC; XOROSHIRO64
 
 #define XORSHIFT32_STATIC\
@@ -231,13 +305,13 @@ public:
     return s0;
 
 #define XOSHIRO256_STATIC(FUNC)\
-    static const uint64_t seed = uint64_t(FPRNG_SEED_INIT64);\
-    static uint64_t s0 = splitMix64(seed), s1 = splitMix64(s0), s2 = splitMix64(s1), s3 = splitMix64(s2);\
+    static detail::State4_64 st = detail::initState4_64();\
+    uint64_t &s0 = st.s0, &s1 = st.s1, &s2 = st.s2, &s3 = st.s3;\
     FUNC; XOSHIRO256
 
 #define XOROSHIRO128_STATIC(FUNC, A, B, C)\
-    static const uint64_t seed = uint64_t(FPRNG_SEED_INIT64);\
-    static uint64_t s0 = splitMix64(seed), s1 = splitMix64(s0);\
+    static detail::State2_64 st = detail::initState2_64();\
+    uint64_t &s0 = st.s0, &s1 = st.s1;\
     FUNC; XOROSHIRO128(A,B,C)
 
 #define XORSHIFT64_STATIC\
@@ -259,7 +333,7 @@ public:
     inline uint64_t xoshiro256pp() { return xoshiro256(rotl<uint64_t>(s0 + s3, 23) + s0); }
     inline uint64_t xoshiro256xx() { return xoshiro256(rotl<uint64_t>(s1 * 5, 7) * 9); }
 
-    template <typename T> inline T xoshiro256p_UNI() { return T(        xoshiro256p())  * UNI_64BIT_INV; } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
+    template <typename T> inline T xoshiro256p_UNI() { return detail::u64ToUnit<T>(xoshiro256p()); } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
     template <typename T> inline T xoshiro256p_VNI() { return T(int64_t(xoshiro256p())) * VNI_64BIT_INV; } // _VNI<T>   returns value in [-1, 1] with T ==> float/double
     template <typename T> inline T xoshiro256p_Range(T min, T max)                                         // _Range<T> returns value in [min, max] with T ==> float/double
             { return min + (max-min) * xoshiro256p_UNI<T>(); }
@@ -268,14 +342,14 @@ public:
     inline uint64_t xoroshiro128pp() { return xoroshiro128(rotl<uint64_t>(s0 + s1, 17) + s0, 49, 21, 28); }
     inline uint64_t xoroshiro128xx() { return xoroshiro128(rotl<uint64_t>(s0 * 5, 7) * 9); }
 
-    template <typename T> inline T xoroshiro128p_UNI() { return T(        xoshiro256p())  * UNI_64BIT_INV; } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
+    template <typename T> inline T xoroshiro128p_UNI() { return detail::u64ToUnit<T>(xoshiro256p()); } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
     template <typename T> inline T xoroshiro128p_VNI() { return T(int64_t(xoshiro256p())) * VNI_64BIT_INV; } // _VNI<T>   returns value in [-1, 1] with T ==> float/double
     template <typename T> inline T xoroshiro128p_Range(T min, T max)                                         // _Range<T> returns value in [min, max] with T ==> float/double
             { return min + (max-min) * xoroshiro128p_UNI<T>(); }
 
     inline uint64_t xorShift() { XORSHIFT64 } // Marsaglia xorShift: period 2^64-1
 
-    template <typename T> inline T xorShift_UNI() { return         xorShift()  * UNI_64BIT_INV; } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
+    template <typename T> inline T xorShift_UNI() { return T(detail::u64ToUnit<double>(xorShift())); } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
     template <typename T> inline T xorShift_VNI() { return int64_t(xorShift()) * VNI_64BIT_INV; } // _VNI<T>   returns value in [-1, 1] with T ==> float/double
     template <typename T> inline T xorShift_Range(T min, T max)                                   // _Range<T> returns value in [min, max] with T ==> float/double
             { return min + (max-min) * xorShift_UNI<T>(); }
@@ -312,7 +386,7 @@ public:
     inline static uint64_t xoshiro256pp() { XOSHIRO256_STATIC(const uint64_t result = rotl<uint64_t>(s0 + s3, 23) + s0) }
     inline static uint64_t xoshiro256xx() { XOSHIRO256_STATIC(const uint64_t result = rotl<uint64_t>(s1 * 5, 7) * 9) }
 
-    template <typename T> inline static T xoshiro256p_UNI() { return T(        xoshiro256p())  * UNI_64BIT_INV; } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
+    template <typename T> inline static T xoshiro256p_UNI() { return detail::u64ToUnit<T>(xoshiro256p()); } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
     template <typename T> inline static T xoshiro256p_VNI() { return T(int64_t(xoshiro256p())) * VNI_64BIT_INV; } // _VNI<T>   returns value in [-1, 1] with T ==> float/double
     template <typename T> inline static T xoshiro256p_Range(T min, T max)                                         // _Range<T> returns value in [min, max] with T ==> float/double
             { return min + (max-min) * xoshiro256p_UNI<T>(); }
@@ -321,14 +395,14 @@ public:
     inline static uint64_t xoroshiro128pp() { XOROSHIRO128_STATIC(const uint64_t result = rotl<uint64_t>(s0 + s1, 17) + s0, 49, 21, 28) }
     inline static uint64_t xoroshiro128xx() { XOROSHIRO128_STATIC(const uint64_t result = rotl<uint64_t>(s0 * 5, 7) * 9,    24, 13, 27) }
 
-    template <typename T> inline static T xoroshiro128p_UNI() { return T(        xoshiro256p())  * UNI_64BIT_INV; } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
+    template <typename T> inline static T xoroshiro128p_UNI() { return detail::u64ToUnit<T>(xoshiro256p()); } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
     template <typename T> inline static T xoroshiro128p_VNI() { return T(int64_t(xoshiro256p())) * VNI_64BIT_INV; } // _VNI<T>   returns value in [-1, 1] with T ==> float/double
     template <typename T> inline static T xoroshiro128p_Range(T min, T max)                                         // _Range<T> returns value in [min, max] with T ==> float/double
             { return min + (max-min) * xoroshiro128p_UNI<T>(); }
 
     inline static uint64_t xorShift() { XORSHIFT64_STATIC } // Marsaglia xorShift: period 2^64-1
 
-    template <typename T> inline static T xorShift_UNI() { return         xorShift()  * UNI_64BIT_INV; } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
+    template <typename T> inline static T xorShift_UNI() { return T(detail::u64ToUnit<double>(xorShift())); } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
     template <typename T> inline static T xorShift_VNI() { return int64_t(xorShift()) * VNI_64BIT_INV; } // _VNI<T>   returns value in [-1, 1] with T ==> float/double
     template <typename T> inline static T xorShift_Range(T min, T max)                                   // _Range<T> returns value in [min, max] with T ==> float/double
             { return min + (max-min) * xorShift_UNI<T>(); }
@@ -455,7 +529,7 @@ public:
 
     inline uint64_t KISS () { return MWC()+XSH()+CNG(); } //period 2^250
 
-    template <typename T> inline T KISS_UNI() { return         KISS()  * UNI_64BIT_INV; } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
+    template <typename T> inline T KISS_UNI() { return T(detail::u64ToUnit<double>(KISS())); } // _UNI<T>   returns value in [ 0, 1] with T ==> float/double
     template <typename T> inline T KISS_VNI() { return int64_t(KISS()) * VNI_64BIT_INV; } // _VNI<T>   returns value in [-1, 1] with T ==> float/double
     template <typename T> inline T KISS_Range(T min, T max)                               // _Range<T> returns value in [min, max] with T ==> float/double
             { return min + (max-min) * KISS_UNI<T>(); }
@@ -478,6 +552,7 @@ using fastRand64 = fastRandom64Class;
 #undef VNI_64BIT_INV
 #undef FPRNG_SEED_INIT32
 #undef FPRNG_SEED_INIT64
+#undef FPRNG_COLD_NOINLINE
 
 /*-----------------------------------------------------
     32bit Marsaglia algorithms description
